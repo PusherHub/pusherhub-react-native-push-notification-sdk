@@ -10,8 +10,8 @@ Push notifications and in-app messages for your React Native app on **Android an
 - Links a phone to your own user id with `login()` — remembered across restarts until `logout()`
 - Shows a notification while your app is open, and reports opens and clicks
 - Hands your app each tapped notification's Custom Data, so you can open the right screen
-- Shows in-app messages (banner, modal, full screen, center popup, bottom sheet) with `PusherHubMessageHost`
-- Optional device details (brand, model, language, country, time zone)
+- Shows in-app messages (banner, modal, full screen, center popup, bottom sheet) with `PusherHubMessageHost`, fitted to portrait and landscape screens — including apps locked to landscape
+- Optional device details (brand, model, language, country, time zone). No location code and no location permission: state and city come from the phone's IP address
 
 The SDK is a single file, [`src/PusherHub.js`](src/PusherHub.js).
 
@@ -31,7 +31,7 @@ The SDK is a single file, [`src/PusherHub.js`](src/PusherHub.js).
        react-native-webview
    ```
 
-   `react-native-webview` is only needed for HTML in-app messages. On iOS, then run `cd ios && pod install`. Using Expo? Install with `npx expo install` instead.
+   `react-native-webview` shows HTML in-app messages; install it even if you don't send those, because `PusherHub.js` imports it. On iOS, then run `cd ios && pod install`. Using Expo? Install with `npx expo install` instead.
 
 2. Copy [`src/PusherHub.js`](src/PusherHub.js) into your project's `src/` folder.
 
@@ -111,7 +111,7 @@ function App() {
   }, []);
 
   return (
-    // Optional: shows in-app messages on app open.
+    // Shows in-app messages on app open. Keep it, or they never appear.
     <PusherHubMessageHost>
       {/* ...your app... */}
     </PusherHubMessageHost>

@@ -47,6 +47,7 @@ import {
   Modal,
   NativeModules,
   Platform,
+  ScrollView,
   StatusBar,
   StyleSheet,
   Text,
@@ -54,6 +55,7 @@ import {
   TouchableWithoutFeedback,
   TurboModuleRegistry,
   View,
+  useWindowDimensions,
 } from 'react-native';
 import { WebView } from 'react-native-webview';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -816,7 +818,7 @@ function handleBlockClick(block, onAction) {
 // then shows the whole image with no cropping — matching the dashboard
 // preview's <img class="w-full"> (also uncropped) instead of the fixed-height
 // crop this used before.
-function NoCropImage({ uri, style }) {
+function NoCropImage({ uri, style, maxHeight }) {
   const [aspectRatio, setAspectRatio] = useState(1);
 
   useEffect(() => {
@@ -833,13 +835,15 @@ function NoCropImage({ uri, style }) {
     };
   }, [uri]);
 
-  return <Image source={{ uri }} style={[style, { aspectRatio }]} resizeMode="contain" />;
+  // maxHeight keeps a tall picture from filling a phone held sideways: it
+  // shrinks to fit, still whole and centered.
+  return <Image source={{ uri }} style={[style, { aspectRatio, maxHeight, alignSelf: 'center' }]} resizeMode="contain" />;
 }
 
-function SimpleContent({ message, textColor, onAction }) {
+function SimpleContent({ message, textColor, imageMaxHeight, onAction }) {
   return (
     <>
-      {!!message.image && <NoCropImage uri={message.image} style={styles.simpleImage} />}
+      {!!message.image && <NoCropImage uri={message.image} style={styles.simpleImage} maxHeight={imageMaxHeight} />}
       {!!message.heading && <Text style={[styles.heading, { color: textColor }]}>{message.heading}</Text>}
       {!!message.body && <Text style={[styles.body, { color: textColor }]}>{message.body}</Text>}
       {!!message.button_text && (
@@ -856,7 +860,7 @@ function SimpleContent({ message, textColor, onAction }) {
   );
 }
 
-function BlocksContent({ blocks, textColor, onAction }) {
+function BlocksContent({ blocks, textColor, imageMaxHeight, onAction }) {
   return (
     <>
       {(blocks || []).map((block, index) => {
@@ -883,7 +887,7 @@ function BlocksContent({ blocks, textColor, onAction }) {
         if (block.type === 'image' && block.image) {
           return (
             <TouchableOpacity key={index} onPress={() => handleBlockClick(block, onAction)}>
-              <NoCropImage uri={block.image} style={styles.blockImage} />
+              <NoCropImage uri={block.image} style={styles.blockImage} maxHeight={imageMaxHeight} />
             </TouchableOpacity>
           );
         }
@@ -911,24 +915,61 @@ function BlocksContent({ blocks, textColor, onAction }) {
 }
 
 /**
+ * Without its own viewport tag, a page renders 980px wide and shrinks to
+ * fit — tiny text. Adds the usual one unless the message brings its own.
+ */
+function withViewport(html) {
+  return /name=["']viewport["']/i.test(html)
+    ? html
+    : '<meta name="viewport" content="width=device-width, initial-scale=1">' + html;
+}
+
+/**
  * A WebView pre-wired with the same PushHubIamApi JavaScript bridge
  * documented on the dashboard's HTML in-app message editor —
  * PushHubIamApi.close(), .openUrl(url), and .trackClick() all work exactly
  * as an admin authoring HTML content there expects.
+ *
+ * A web view has no height of its own, so in a card it's sized to the page,
+ * which reports its height from inside (up to maxHeight; taller pages
+ * scroll). A full-screen message (fill) just fills the screen.
  */
-function HtmlContent({ message, onAction }) {
+function HtmlContent({ message, onAction, fill, maxHeight }) {
+  const [pageHeight, setPageHeight] = useState(200);
   const bridge = `
-    window.PushHubIamApi = {
-      close: function () { window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'close' })); },
-      openUrl: function (url) { window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'openUrl', url: url })); },
-      trackClick: function () { window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'trackClick' })); }
-    };
+    (function () {
+      function post(payload) { window.ReactNativeWebView.postMessage(JSON.stringify(payload)); }
+      window.PushHubIamApi = {
+        close: function () { post({ type: 'close' }); },
+        openUrl: function (url) { post({ type: 'openUrl', url: String(url) }); },
+        trackClick: function () { post({ type: 'trackClick' }); }
+      };
+      // Measures the content rather than <body>: HTML without a doctype
+      // renders in quirks mode, where <body> is always at least as tall as
+      // the web view, so it could only ever grow the message.
+      function reportHeight() {
+        var body = document.body;
+        if (!body) return;
+        var range = document.createRange();
+        range.selectNodeContents(body);
+        var style = getComputedStyle(body);
+        var last = body.lastElementChild;
+        var height = range.getBoundingClientRect().bottom + window.scrollY
+          + parseFloat(style.paddingBottom) + parseFloat(style.marginBottom)
+          + (last ? parseFloat(getComputedStyle(last).marginBottom) : 0);
+        post({ type: 'height', value: Math.ceil(height) });
+      }
+      window.addEventListener('load', function () {
+        reportHeight();
+        if (window.ResizeObserver) new ResizeObserver(reportHeight).observe(document.body);
+      });
+    })();
     true;
   `;
   return (
     <WebView
       originWhitelist={['*']}
-      source={{ html: message.html_content || '' }}
+      source={{ html: withViewport(message.html_content || '') }}
       injectedJavaScriptBeforeContentLoaded={bridge}
       onMessage={(event) => {
         try {
@@ -936,10 +977,12 @@ function HtmlContent({ message, onAction }) {
           if (payload.type === 'close') onAction({ type: 'close' });
           else if (payload.type === 'openUrl') onAction({ type: 'openUrl', url: payload.url });
           else if (payload.type === 'trackClick') onAction({ type: 'trackClick' });
+          else if (payload.type === 'height' && payload.value > 0) setPageHeight(payload.value);
         } catch (e) {
           // Ignore malformed bridge messages.
         }
       }}
+      containerStyle={fill ? styles.webviewFill : { flex: 0, height: Math.min(pageHeight, maxHeight) }}
       style={styles.webview}
     />
   );
@@ -949,22 +992,50 @@ function HtmlContent({ message, onAction }) {
  * How far the screen's own bars reach in, since a message's Modal covers the
  * whole screen, bars included. Core React Native has no safe-area API and
  * this SDK adds no dependency for one: Android reports its status bar's
- * height; on an iPhone the status bar's height stands in for the top inset,
- * and a tall one (the Face ID models' notch or Dynamic Island) means a home
- * indicator along the bottom too.
+ * height; on an iPhone the status bar's height stands in for the top inset.
+ * A Face ID iPhone (taller than 2:1) has a home indicator along the bottom
+ * too, and held sideways it hides its status bar and moves the notch or
+ * Dynamic Island to a side — where a message stays clear of it by keeping
+ * to a centered column (MAX_CARD_WIDTH, MAX_FULLSCREEN_WIDTH).
  */
-function screenInsets() {
+function screenInsets(window) {
   if (Platform.OS === 'android') return { top: StatusBar.currentHeight ?? 0, bottom: 0 };
 
-  let height = 0;
+  let statusBar = 0;
   try {
     const statusBarManager = TurboModuleRegistry.get('StatusBarManager') ?? NativeModules.StatusBarManager;
-    height = statusBarManager?.getConstants?.().HEIGHT ?? 0;
+    statusBar = statusBarManager?.getConstants?.().HEIGHT ?? 0;
   } catch {
-    height = 0;
+    statusBar = 0;
   }
-  return { top: height, bottom: height >= 44 ? 34 : 0 };
+
+  const longSide = Math.max(window.width, window.height);
+  const shortSide = Math.min(window.width, window.height) || 1;
+  const faceIdPhone = !Platform.isPad && longSide / shortSide > 2;
+
+  if (!Platform.isPad && window.width > window.height) {
+    return { top: 0, bottom: faceIdPhone ? 21 : 0 };
+  }
+  // The status bar's height is read once, at launch: an app opened sideways
+  // reads 0, so fall back to the usual heights.
+  const top = statusBar || (faceIdPhone ? 50 : 20);
+  return { top, bottom: faceIdPhone || top >= 44 ? 34 : 0 };
 }
+
+/**
+ * On a wide screen (a phone held sideways, a tablet) a message keeps a
+ * readable width instead of stretching edge to edge — the same widths as
+ * the other PusherHub SDKs.
+ */
+const MAX_CARD_WIDTH = 560;
+const MAX_FULLSCREEN_WIDTH = 640;
+
+/**
+ * React Native's Modal allows only portrait on iOS unless told otherwise,
+ * which in an app held or locked sideways turns the message upright or
+ * stops the app. The app's own Info.plist still decides what's allowed.
+ */
+const MODAL_ORIENTATIONS = ['portrait', 'portrait-upside-down', 'landscape', 'landscape-left', 'landscape-right'];
 
 /**
  * onExplicitClose fires for a user action that counts as "acted on" —
@@ -977,10 +1048,20 @@ function screenInsets() {
  * trackInAppDismiss.
  */
 function InAppMessageOverlay({ message, onExplicitClose, onImplicitDismiss, onDeepLink }) {
+  const window = useWindowDimensions();
   const isFullscreen = message.type === 'fullscreen';
+  const isHtml = message.content_mode === 'html' && !!message.html_content;
   const textColor = colorOrDefault(message.text_color, '#0F172A');
-  const insets = screenInsets();
+  const backgroundColor = colorOrDefault(message.background_color, '#FFFFFF');
+  const insets = screenInsets(window);
   const cardPadding = message.content_mode === 'html' ? 0 : typeof message.padding === 'number' ? message.padding : 16;
+
+  // The height between the screen's bars. A banner leaves most of the app
+  // in view; the rest may use all of it. Taller content scrolls inside the
+  // card — on a phone held sideways that's often all of it.
+  const usableHeight = Math.max(0, window.height - insets.top - insets.bottom);
+  const maxCardHeight = message.type === 'banner' ? usableHeight * 0.6 : usableHeight - 16;
+  const imageMaxHeight = usableHeight * (isFullscreen ? 0.5 : 0.4);
 
   const handleAction = (action) => {
     if (action.type === 'close') {
@@ -992,8 +1073,33 @@ function InAppMessageOverlay({ message, onExplicitClose, onImplicitDismiss, onDe
     }
   };
 
+  const content = isHtml ? (
+    <HtmlContent message={message} onAction={handleAction} fill={isFullscreen} maxHeight={maxCardHeight} />
+  ) : message.content_mode === 'blocks' ? (
+    <BlocksContent blocks={message.blocks} textColor={textColor} imageMaxHeight={imageMaxHeight} onAction={handleAction} />
+  ) : (
+    <SimpleContent message={message} textColor={textColor} imageMaxHeight={imageMaxHeight} onAction={handleAction} />
+  );
+
+  const closeButton = message.show_close_button !== false && (
+    <TouchableOpacity style={styles.closeButton} onPress={onExplicitClose} accessibilityLabel="Close">
+      <Text style={{ color: textColor, fontSize: 16 }}>✕</Text>
+    </TouchableOpacity>
+  );
+
+  const backgroundImage = !!message.background_image && (
+    <Image source={{ uri: message.background_image }} style={StyleSheet.absoluteFill} />
+  );
+
   return (
-    <Modal visible transparent animationType="fade" onRequestClose={onImplicitDismiss} statusBarTranslucent>
+    <Modal
+      visible
+      transparent
+      animationType="fade"
+      onRequestClose={onImplicitDismiss}
+      statusBarTranslucent
+      supportedOrientations={MODAL_ORIENTATIONS}
+    >
       <View
         style={[
           styles.overlayContainer,
@@ -1012,35 +1118,27 @@ function InAppMessageOverlay({ message, onExplicitClose, onImplicitDismiss, onDe
             <View style={StyleSheet.absoluteFill} />
           </TouchableWithoutFeedback>
         )}
-        <View
-          style={[
-            styles.card,
-            {
-              backgroundColor: colorOrDefault(message.background_color, '#FFFFFF'),
-              borderRadius: isFullscreen ? 0 : 16,
-              padding: cardPadding,
-              // A full-screen message keeps its content between the bars.
-              ...(isFullscreen ? { paddingTop: cardPadding + insets.top, paddingBottom: cardPadding + insets.bottom } : {}),
-            },
-            isFullscreen && styles.cardFullscreen,
-          ]}
-        >
-          {!!message.background_image && (
-            <Image source={{ uri: message.background_image }} style={StyleSheet.absoluteFill} />
-          )}
-          {message.content_mode === 'html' && message.html_content ? (
-            <HtmlContent message={message} onAction={handleAction} />
-          ) : message.content_mode === 'blocks' ? (
-            <BlocksContent blocks={message.blocks} textColor={textColor} onAction={handleAction} />
-          ) : (
-            <SimpleContent message={message} textColor={textColor} onAction={handleAction} />
-          )}
-          {message.show_close_button !== false && (
-            <TouchableOpacity style={[styles.closeButton, isFullscreen && { top: 4 + insets.top }]} onPress={onExplicitClose}>
-              <Text style={{ color: textColor, fontSize: 16 }}>✕</Text>
-            </TouchableOpacity>
-          )}
-        </View>
+        {isFullscreen ? (
+          // Fills the screen; its content keeps between the bars, in a
+          // centered column, scrolling when it's taller than the screen.
+          <View style={[styles.cardFullscreen, { backgroundColor, paddingTop: insets.top, paddingBottom: insets.bottom }]}>
+            {backgroundImage}
+            <View style={styles.fullscreenColumn}>
+              {isHtml ? (
+                content
+              ) : (
+                <ScrollView contentContainerStyle={[styles.fullscreenContent, { padding: cardPadding }]}>{content}</ScrollView>
+              )}
+              {closeButton}
+            </View>
+          </View>
+        ) : (
+          <View style={[styles.card, { backgroundColor, maxHeight: maxCardHeight }]}>
+            {backgroundImage}
+            {isHtml ? content : <ScrollView style={styles.cardScroll} contentContainerStyle={{ padding: cardPadding }}>{content}</ScrollView>}
+            {closeButton}
+          </View>
+        )}
       </View>
     </Modal>
   );
@@ -1159,9 +1257,25 @@ const styles = StyleSheet.create({
   },
   card: {
     overflow: 'hidden',
+    borderRadius: 16,
+    width: '100%',
+    maxWidth: MAX_CARD_WIDTH,
+    alignSelf: 'center',
+  },
+  cardScroll: {
+    flexGrow: 0,
   },
   cardFullscreen: {
     flex: 1,
+  },
+  fullscreenColumn: {
+    flex: 1,
+    width: '100%',
+    maxWidth: MAX_FULLSCREEN_WIDTH,
+    alignSelf: 'center',
+  },
+  fullscreenContent: {
+    flexGrow: 1,
     justifyContent: 'center',
   },
   closeButton: {
@@ -1212,7 +1326,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   webview: {
-    minHeight: 200,
+    // The card's own color (or the page's) shows through.
+    backgroundColor: 'transparent',
+  },
+  webviewFill: {
+    flex: 1,
   },
 });
 
