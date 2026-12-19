@@ -47,6 +47,7 @@ import {
   Modal,
   NativeModules,
   Platform,
+  Pressable,
   ScrollView,
   StatusBar,
   StyleSheet,
@@ -982,6 +983,17 @@ function HtmlContent({ message, onAction, fill, maxHeight }) {
           // Ignore malformed bridge messages.
         }
       }}
+      // A plain link in the page opens like PushHubIamApi.openUrl() — in the
+      // browser, or the app for an app link — counted as a click, and the
+      // message closes; it never loads inside the message itself.
+      onShouldStartLoadWithRequest={(request) => {
+        const url = request.url || '';
+        if (request.isTopFrame === false || /^(about|data|javascript):/i.test(url)) return true;
+        onAction({ type: 'openUrl', url });
+        return false;
+      }}
+      // target="_blank" links come here instead.
+      onOpenWindow={(event) => onAction({ type: 'openUrl', url: event.nativeEvent.targetUrl })}
       containerStyle={fill ? styles.webviewFill : { flex: 0, height: Math.min(pageHeight, maxHeight) }}
       style={styles.webview}
     />
@@ -1052,7 +1064,9 @@ function InAppMessageOverlay({ message, onExplicitClose, onImplicitDismiss, onDe
   const isFullscreen = message.type === 'fullscreen';
   const isHtml = message.content_mode === 'html' && !!message.html_content;
   const textColor = colorOrDefault(message.text_color, '#0F172A');
-  const backgroundColor = colorOrDefault(message.background_color, '#FFFFFF');
+  // An HTML page paints its own background: what it leaves transparent
+  // shows the app, rather than the card colour.
+  const backgroundColor = isHtml ? 'transparent' : colorOrDefault(message.background_color, '#FFFFFF');
   const insets = screenInsets(window);
   const cardPadding = message.content_mode === 'html' ? 0 : typeof message.padding === 'number' ? message.padding : 16;
 
@@ -1081,11 +1095,18 @@ function InAppMessageOverlay({ message, onExplicitClose, onImplicitDismiss, onDe
     <SimpleContent message={message} textColor={textColor} imageMaxHeight={imageMaxHeight} onAction={handleAction} />
   );
 
+  // Over an HTML page it gets its own dark disc: the page could be any colour.
   const closeButton = message.show_close_button !== false && (
-    <TouchableOpacity style={styles.closeButton} onPress={onExplicitClose} accessibilityLabel="Close">
-      <Text style={{ color: textColor, fontSize: 16 }}>✕</Text>
+    <TouchableOpacity style={isHtml ? styles.closeDisc : styles.closeButton} onPress={onExplicitClose} accessibilityLabel="Close">
+      <Text style={{ color: isHtml ? '#FFFFFF' : textColor, fontSize: isHtml ? 14 : 16 }}>✕</Text>
     </TouchableOpacity>
   );
+
+  // "Also open it when the card is tapped": a Simple message's whole card
+  // opens its button's link, counted as a click. The button and the ✕ still
+  // answer for themselves.
+  const cardLink = message.content_mode === 'simple' && message.card_click && message.button_deep_link ? message.button_deep_link : null;
+  const cardContent = cardLink ? <Pressable onPress={() => onDeepLink(cardLink)}>{content}</Pressable> : content;
 
   const backgroundImage = !!message.background_image && (
     <Image source={{ uri: message.background_image }} style={StyleSheet.absoluteFill} />
@@ -1127,7 +1148,7 @@ function InAppMessageOverlay({ message, onExplicitClose, onImplicitDismiss, onDe
               {isHtml ? (
                 content
               ) : (
-                <ScrollView contentContainerStyle={[styles.fullscreenContent, { padding: cardPadding }]}>{content}</ScrollView>
+                <ScrollView contentContainerStyle={[styles.fullscreenContent, { padding: cardPadding }]}>{cardContent}</ScrollView>
               )}
               {closeButton}
             </View>
@@ -1135,7 +1156,7 @@ function InAppMessageOverlay({ message, onExplicitClose, onImplicitDismiss, onDe
         ) : (
           <View style={[styles.card, { backgroundColor, maxHeight: maxCardHeight }]}>
             {backgroundImage}
-            {isHtml ? content : <ScrollView style={styles.cardScroll} contentContainerStyle={{ padding: cardPadding }}>{content}</ScrollView>}
+            {isHtml ? content : <ScrollView style={styles.cardScroll} contentContainerStyle={{ padding: cardPadding }}>{cardContent}</ScrollView>}
             {closeButton}
           </View>
         )}
@@ -1283,6 +1304,17 @@ const styles = StyleSheet.create({
     top: 4,
     right: 4,
     padding: 12,
+  },
+  closeDisc: {
+    position: 'absolute',
+    top: 12,
+    right: 12,
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: 'rgba(0,0,0,0.6)',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   simpleImage: {
     width: '100%',

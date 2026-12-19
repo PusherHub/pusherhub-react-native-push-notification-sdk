@@ -11,6 +11,8 @@ Push notifications and in-app messages for your React Native app on **Android an
 - Shows a notification while your app is open, and reports opens and clicks
 - Hands your app each tapped notification's Custom Data, so you can open the right screen
 - Shows in-app messages (banner, modal, full screen, center popup, bottom sheet) with `PusherHubMessageHost`, fitted to portrait and landscape screens — including apps locked to landscape
+- HTML in-app messages show your app behind whatever the page leaves transparent; plain links in them open in the browser, and the back button closes them
+- A Simple in-app message can open its link from the whole card ("Also open it when the card is tapped" on the dashboard)
 - Optional device details (brand, model, language, country, time zone). No location code and no location permission: state and city come from the phone's IP address
 
 The SDK is a single file, [`src/PusherHub.js`](src/PusherHub.js).
