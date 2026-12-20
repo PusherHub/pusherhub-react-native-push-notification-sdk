@@ -75,6 +75,10 @@ import {
 } from '@react-native-firebase/messaging';
 import notifee, { AndroidImportance, AuthorizationStatus, EventType } from '@notifee/react-native';
 
+// This SDK file's version. It's sent when the device registers, so the
+// dashboard's SDK Integration tab can tell you when a newer one is out.
+const SDK_VERSION = '1.0.0';
+
 const PREFS_KEY_ANONYMOUS_ID = 'pushhub_anonymous_id_v1';
 // The signed-in user's ID from login() (or registerDevice(externalId)),
 // kept across restarts until logout(): without it, the next launch's plain
@@ -599,6 +603,8 @@ async function registerToken(externalId, token) {
       country: deviceMetadata.country,
       timezone: deviceMetadata.timezone,
       notification_permission: permission,
+      sdk: 'react-native',
+      sdk_version: SDK_VERSION,
     });
     if (response) {
       currentExternalId = externalId;
@@ -1367,6 +1373,7 @@ const styles = StyleSheet.create({
 });
 
 const PusherHub = {
+  sdkVersion: SDK_VERSION,
   initialize,
   attachNotificationHandlers,
   registerDevice,
